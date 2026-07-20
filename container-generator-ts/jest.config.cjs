@@ -14,7 +14,10 @@ module.exports = {
     }]
   },
   moduleNameMapper: {
-    '^src/(.*)$': '<rootDir>/src/$1'
+    '^src/(.*)$': '<rootDir>/src/$1',
+    // src uses ESM-style relative imports with .js extensions (required by
+    // Node at runtime); map them back to the .ts sources under ts-jest.
+    '^(\\.{1,2}/.*)\\.js$': '$1'
   },
   globals: {
     'ts-jest': {

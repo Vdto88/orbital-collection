@@ -1,60 +1,34 @@
 #!/usr/bin/env node
+/**
+ * CLI: generate a container wasm wrapping a file.
+ *
+ *   orbitals-container-generate generate <file> -o <output.wasm>
+ */
 import { Command } from 'commander';
 import * as fs from 'fs';
 import * as path from 'path';
-import { generateContainerFromFilePath } from './index.js';
-// Define the program
+import { generateContainer } from './container.js';
 const program = new Command();
 program
     .name('orbitals-container-generate')
-    .description('Generate a container WASM file for orbital collections')
+    .description('Generate a container wasm that serves a file on opcode 1000 (GetData)')
     .version('0.1.0');
-// Add the generate command
 program
     .command('generate')
-    .description('Generate a container WASM file from a data file')
-    .argument('<input>', 'Input file path')
-    .option('-o, --output <output>', 'Output file path', 'container.wasm')
-    .option('-t, --template <template>', 'Template WAT file path')
-    .action(async (input, options) => {
-    try {
-        // Resolve the input path (handles both relative and absolute paths)
-        const resolvedInputPath = path.resolve(input);
-        // Check if the input file exists
-        if (!fs.existsSync(resolvedInputPath)) {
-            console.error(`Error: Input file '${input}' does not exist`);
-            process.exit(1);
-        }
-        // Import wabt dynamically
-        const wabtModule = await import('wabt');
-        const wabtInstance = await wabtModule.default();
-        // Define the wat2wasm function
-        const wat2wasm = async (wat) => {
-            const module = wabtInstance.parseWat('container.wat', wat);
-            const { buffer } = module.toBinary({});
-            module.destroy();
-            return new Uint8Array(buffer);
-        };
-        // Resolve the template path if provided
-        const templatePath = options.template ? path.resolve(options.template) : undefined;
-        // Generate the container
-        const containerOptions = templatePath ? { template: templatePath } : {};
-        const wasm = await generateContainerFromFilePath(resolvedInputPath, wat2wasm, containerOptions);
-        // Resolve the output path (handles both relative and absolute paths)
-        const resolvedOutputPath = path.resolve(options.output);
-        // Create the directory if it doesn't exist
-        const outputDir = path.dirname(resolvedOutputPath);
-        if (!fs.existsSync(outputDir)) {
-            fs.mkdirSync(outputDir, { recursive: true });
-        }
-        // Write the output file
-        fs.writeFileSync(resolvedOutputPath, Buffer.from(wasm));
-        console.log(`Container WASM file generated successfully: ${resolvedOutputPath}`);
-    }
-    catch (error) {
-        console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+    .description('Generate a container WASM from a data file')
+    .argument('<input>', 'file to wrap (image or any bytes)')
+    .option('-o, --output <output>', 'output .wasm path', 'container.wasm')
+    .action((input, options) => {
+    const resolvedInput = path.resolve(input);
+    if (!fs.existsSync(resolvedInput)) {
+        console.error(`Error: input file '${input}' does not exist`);
         process.exit(1);
     }
+    const data = new Uint8Array(fs.readFileSync(resolvedInput));
+    const wasm = generateContainer(data);
+    const out = path.resolve(options.output);
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, wasm);
+    console.log(`container: ${out} (${wasm.length} bytes, wraps ${data.length} bytes)`);
 });
-// Parse the command line arguments
-program.parse(process.argv);
+program.parse();

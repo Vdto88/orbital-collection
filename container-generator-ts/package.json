@@ -25,7 +25,6 @@
   "author": "flex",
   "license": "MIT",
   "dependencies": {
-    "wabt": "^1.0.32",
     "commander": "^10.0.0"
   },
   "devDependencies": {
