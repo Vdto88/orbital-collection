@@ -5,10 +5,10 @@ members = [
 ]
 
 [workspace.dependencies]
-alkanes-support = { git = "https:/github.com/kungfuflex/alkanes-rs" }
-alkanes-runtime = { git = "https://github.com/kungfuflex/alkanes-rs" }
-metashrew-support = { git = "https://github.com/kungfuflex/alkanes-rs" }
-protorune-support = { git = "https://github.com/kungfuflex/alkanes-rs" }
-ordinals = { git = "https://github.com/kungfuflex/alkanes-rs" }
+alkanes-support = { git = "https://github.com/kungfuflex/alkanes-rs", rev = "ad27105f" }
+alkanes-runtime = { git = "https://github.com/kungfuflex/alkanes-rs", rev = "ad27105f" }
+metashrew-support = { git = "https://github.com/kungfuflex/metashrew", branch = "develop" }
+protorune-support = { git = "https://github.com/kungfuflex/alkanes-rs", rev = "ad27105f" }
+ordinals = { git = "https://github.com/kungfuflex/alkanes-rs", rev = "ad27105f" }
 anyhow = "1.0.94"
 bitcoin = { version = "0.32.4", features = ["rand"] }

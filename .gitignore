@@ -2,7 +2,9 @@
 reference/
 /target/
 **/*.rs.bk
-Cargo.lock
+# Cargo.lock is COMMITTED on purpose: fresh resolution pulls darling/serde_with
+# versions that require rustc >= 1.88 and break the pinned 1.86 toolchain
+# (same reproducibility discipline as kungfuflex/predicates VERIFY.md).
 
 # IDE files
 .idea/
@@ -22,3 +24,6 @@ Thumbs.db
 /node_modules/
 /pkg/
 /wasm-pack.log
+
+# compiled test output (only dist/src ships)
+container-generator-ts/dist/test/

@@ -104,7 +104,7 @@ impl CustomOrbital {
         let context = self.context()?;
         let mut response = CallResponse::forward(&context.incoming_alkanes);
 
-        self.observe_initialization()?;
+        Orbital::observe_initialization(self)?;
         
         // Store the caller's AlkaneId (the collection that created us)
         self.set_collection_alkane_id(&context.caller);
@@ -161,16 +161,7 @@ impl CustomOrbital {
     }
 }
 
-impl AlkaneResponder for CustomOrbital {
-    fn execute(&self) -> Result<CallResponse> {
-        // The opcode extraction and dispatch logic is now handled by the declare_alkane macro
-        // This method is still required by the AlkaneResponder trait, but we can just return an error
-        // indicating that it should not be called directly
-        Err(anyhow!(
-            "This method should not be called directly. Use the declare_alkane macro instead."
-        ))
-    }
-}
+impl AlkaneResponder for CustomOrbital {}
 
 // Use the new macro format
 declare_alkane! {

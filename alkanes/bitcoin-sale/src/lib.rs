@@ -230,7 +230,7 @@ impl BitcoinSale {
         }
         
         let script = Script::from_bytes(&script_bytes);
-        to_address_str(script).unwrap_or_else(|| String::from("Invalid taproot address"))
+        to_address_str(script).unwrap_or_else(|_| String::from("Invalid taproot address"))
     }
 
     /// Get the pointer to the price
@@ -632,12 +632,7 @@ impl BitcoinSale {
     }
 }
 
-impl AlkaneResponder for BitcoinSale {
-    fn execute(&self) -> Result<CallResponse> {
-        // This method should not be called directly when using MessageDispatch
-        Err(anyhow!("This method should not be called directly. Use the declare_alkane macro instead."))
-    }
-}
+impl AlkaneResponder for BitcoinSale {}
 
 // Use the declare_alkane macro
 declare_alkane! {
