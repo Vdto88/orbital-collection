@@ -1,3 +1,4 @@
+use alkanes_runtime::auth::AuthenticatedResponder;
 use alkanes_runtime::declare_alkane;
 use alkanes_runtime::message::MessageDispatch;
 #[allow(unused_imports)]
@@ -73,9 +74,19 @@ enum CollectionMessage {
         symbol: u128,
     },
 
-    /// Create a new orbital instance (only callable by authorized alkanes)
+    /// Create a new orbital instance (only callable by the authorized minter)
     #[opcode(77)]
     CreateOrbital,
+
+    /// Set the authorized minter (sale contract). Requires the collection's
+    /// auth token (minted to the deployer at initialize) in incoming alkanes.
+    #[opcode(78)]
+    SetAuthorizedMinter {
+        /// Minter alkane block
+        block: u128,
+        /// Minter alkane tx
+        tx: u128,
+    },
 
     /// Get the name of the collection
     #[opcode(99)]
@@ -243,12 +254,41 @@ impl Collection {
         }
     }
 
-    /// Check if an alkane ID is authorized to create orbitals
-    pub fn is_authorized(&self, _alkane_id: &AlkaneId) -> bool {
-        // In a real implementation, we would check against a list of authorized alkanes
-        // For now, we'll just return true for simplicity
-        // TODO: Implement proper authorization
-        true
+    /// Get the pointer to the authorized minter
+    pub fn authorized_minter_pointer(&self) -> StoragePointer {
+        StoragePointer::from_keyword("/authorized-minter")
+    }
+
+    /// Get the authorized minter, if one has been set
+    pub fn authorized_minter(&self) -> Option<AlkaneId> {
+        let data = self.authorized_minter_pointer().get();
+        if data.len() < 32 {
+            return None;
+        }
+        let bytes = data.as_ref();
+        Some(AlkaneId {
+            block: u128::from_le_bytes(bytes[0..16].try_into().unwrap()),
+            tx: u128::from_le_bytes(bytes[16..32].try_into().unwrap()),
+        })
+    }
+
+    /// Store the authorized minter
+    pub fn store_authorized_minter(&self, id: &AlkaneId) {
+        let mut bytes = Vec::with_capacity(32);
+        bytes.extend_from_slice(&id.block.to_le_bytes());
+        bytes.extend_from_slice(&id.tx.to_le_bytes());
+        self.authorized_minter_pointer().set(Arc::new(bytes));
+    }
+
+    /// Check if an alkane ID is authorized to create orbitals.
+    /// Until a minter is set via SetAuthorizedMinter (opcode 78, auth-token
+    /// gated), NOBODY can mint — a paid launch must never have an open
+    /// free-mint window between deploy and gate configuration.
+    pub fn is_authorized(&self, alkane_id: &AlkaneId) -> bool {
+        match self.authorized_minter() {
+            Some(minter) => *alkane_id == minter,
+            None => false,
+        }
     }
 
 
@@ -266,7 +306,7 @@ impl Collection {
     /// Initialize the collection
     fn initialize(&self, name_part1: u128, name_part2: u128, symbol: u128) -> Result<CallResponse> {
         let context = self.context()?;
-        let response = CallResponse::forward(&context.incoming_alkanes);
+        let mut response = CallResponse::forward(&context.incoming_alkanes);
 
         // Prevent multiple initializations
         self.observe_initialization()?;
@@ -278,14 +318,20 @@ impl Collection {
         // Initialize the instances count
         self.set_instances_count(0);
 
-        // Get the sequence number for the container
-        let container_sequence = match self.context() {
-            Ok(context) => context.myself.tx,
-            Err(_) => 0, // This should never happen
-        };
+        // Mint the collection's auth token (1 unit) to the deployer — it
+        // gates SetAuthorizedMinter. NOTE: this consumes a sequence number,
+        // so it must run before the container_sequence read below.
+        response.alkanes.0.push(self.deploy_auth_token(1)?);
 
-        // Deploy the container using [1, 0] cellpack target with [0] opcode
-        // Use the special call function that doesn't use __returndatacopy
+        // The container is deployed by the [1, 0] call below and will receive
+        // the NEXT sequence number — read it from the host BEFORE the call
+        // (the previous `myself.tx + 1` guess only held when the collection
+        // itself was the last allocation in the tx).
+        let container_sequence = self.sequence();
+
+        // Deploy the container using [1, 0] cellpack target with [0] opcode.
+        // The runtime locates the container wasm in this tx's witness
+        // envelope and deploys it as part of the call.
         let container_cellpack = Cellpack {
             target: AlkaneId {
                 block: 1,
@@ -293,7 +339,7 @@ impl Collection {
             },
             inputs: vec![0],
         };
-        
+
         self.call(
             &container_cellpack,
             &AlkaneTransferParcel::default(),
@@ -301,7 +347,7 @@ impl Collection {
         )?;
 
         // Store the container sequence number
-        self.set_container_sequence(container_sequence + 1);
+        self.set_container_sequence(container_sequence);
 
         Ok(response)
     }
@@ -316,11 +362,10 @@ impl Collection {
             return Err(anyhow!("Unauthorized caller"));
         }
 
-        // Get the next sequence number
-        let sequence = match self.context() {
-            Ok(context) => context.myself.tx,
-            Err(_) => 0, // This should never happen
-        };
+        // The spawned orbital will receive the NEXT sequence number — read it
+        // from the host BEFORE the factory call (the previous code recorded
+        // `myself.tx`, i.e. the collection's OWN id, for every instance).
+        let sequence = self.sequence();
 
         // Get the next index (0-based)
         let index = self.instances_count();
@@ -333,24 +378,29 @@ impl Collection {
             },
             inputs: vec![0, index], // Initialize opcode with index
         };
-        
-        // Call the orbital template but ignore the response
-        let _orbital_call_response = self.call(
+
+        // The orbital's initialize mints its single unit and returns it; the
+        // runtime credits that unit to us (the caller). It MUST be forwarded
+        // in our own response below or it stays escrowed in the collection
+        // forever (retention semantics).
+        let orbital_call_response = self.call(
             &orbital_cellpack,
             &AlkaneTransferParcel::default(),
             self.fuel()
         )?;
-        
-        // Extract the orbital instance ID from the response
-        // In a real implementation, we would parse the response to get the ID
-        // For now, we'll just use a simplified ID
+
         let instance_id = AlkaneId {
-            block: 2, // Simplified for demonstration
+            block: 2,
             tx: sequence,
         };
-        
+
         // Add the instance to the registry
         self.add_instance(&instance_id)?;
+
+        // Forward the freshly minted orbital unit to our caller (sale/buyer).
+        for transfer in orbital_call_response.alkanes.0.iter() {
+            response.alkanes.0.push(transfer.clone());
+        }
 
         // Serialize the instance ID and index
         let mut bytes = Vec::with_capacity(48);
@@ -359,6 +409,18 @@ impl Collection {
         bytes.extend_from_slice(&index.to_le_bytes()); // Add the index (0-based)
         
         response.data = bytes;
+
+        Ok(response)
+    }
+
+    /// Set the authorized minter (auth-token gated)
+    fn set_authorized_minter(&self, block: u128, tx: u128) -> Result<CallResponse> {
+        let context = self.context()?;
+        // forward() returns the auth token to its owner after the check
+        let response = CallResponse::forward(&context.incoming_alkanes);
+
+        self.only_owner()?;
+        self.store_authorized_minter(&AlkaneId { block, tx });
 
         Ok(response)
     }
@@ -435,12 +497,8 @@ impl Collection {
     }
 }
 
-impl AlkaneResponder for Collection {
-    fn execute(&self) -> Result<CallResponse> {
-        // This method should not be called directly when using MessageDispatch
-        Err(anyhow!("This method should not be called directly. Use the declare_alkane macro instead."))
-    }
-}
+impl AlkaneResponder for Collection {}
+impl AuthenticatedResponder for Collection {}
 
 // Use the declare_alkane macro
 declare_alkane! {
