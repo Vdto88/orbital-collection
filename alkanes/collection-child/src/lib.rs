@@ -7,7 +7,8 @@ use alkanes_runtime::{runtime::AlkaneResponder, token::Token, message::MessageDi
 use alkanes_support::{parcel::AlkaneTransfer, response::CallResponse};
 use anyhow::{anyhow, Result};
 use metashrew_support::compat::to_arraybuffer_layout;
-use orbitals_support::{Orbital, BytesTransform, IdentityTransform};
+use orbitals_support::{Orbital, BytesTransform};
+use orbitals_support::palette::PaletteHueShiftTransform;
 use orbital_macros::{declare_orbital, OrbitalMessage};
 
 /// Orbital alkane that represents an instance of the collection
@@ -25,10 +26,14 @@ impl Token for OrbitalInstance {
     }
 }
 
+/// Collection size — index N completes the full hue circle. 243 = the
+/// CHADBEAR supply (each of the 0..243 orbitals renders the container art
+/// with its own hue rotation). Per-collection templates set their own value.
+const HUE_STEPS: u32 = 243;
+
 impl Orbital for OrbitalInstance {
     fn get_transform(&self) -> Box<dyn BytesTransform> {
-        // Use the identity transform by default
-        Box::new(IdentityTransform)
+        Box::new(PaletteHueShiftTransform { steps: HUE_STEPS })
     }
 }
 
@@ -38,7 +43,7 @@ impl OrbitalInstance {
         let context = self.context()?;
         let mut response = CallResponse::forward(&context.incoming_alkanes);
 
-        self.observe_initialization()?;
+        Orbital::observe_initialization(self)?;
         
         // Store the caller's AlkaneId (the collection that created us)
         self.set_collection_alkane_id(&context.caller);
@@ -126,14 +131,7 @@ enum OrbitalMessage {
     GetData,
 }
 
-impl AlkaneResponder for OrbitalInstance {
-    fn execute(&self) -> Result<CallResponse> {
-        // This method should not be called directly when using declare_orbital
-        Err(anyhow!(
-            "This method should not be called directly. Use the declare_orbital macro instead."
-        ))
-    }
-}
+impl AlkaneResponder for OrbitalInstance {}
 
 // Use the declare_orbital macro to generate the WebAssembly interface
 declare_orbital! {

@@ -7,6 +7,9 @@ use std::sync::Arc;
 // Example implementations of BytesTransform
 pub mod examples;
 
+// Palette-space hue shift (the "rgb space shift" for PNG8 container art)
+pub mod palette;
+
 // Example of a custom orbital implementation
 pub mod custom_orbital_example;
 
