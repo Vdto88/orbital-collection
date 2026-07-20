@@ -1,3 +1,4 @@
+use alkanes_runtime::auth::AuthenticatedResponder;
 use alkanes_runtime::declare_alkane;
 use alkanes_runtime::message::MessageDispatch;
 #[allow(unused_imports)]
@@ -15,6 +16,12 @@ use alkanes_support::id::AlkaneId;
 use alkanes_support::parcel::AlkaneTransferParcel;
 use alkanes_support::cellpack::Cellpack;
 use std::sync::Arc;
+
+/// Maximum orbitals minted per purchase call. Each mint is a nested
+/// call (sale → collection → orbital template) with real fuel cost; an
+/// unbounded count from a large payment UTXO would trap on fuel. Overpay
+/// beyond the cap is returned as change. Tunable per launch.
+pub const MAX_PER_PURCHASE: u128 = 10;
 
 /// Sale alkane for selling orbital instances
 #[derive(Default)]
@@ -43,6 +50,11 @@ enum SaleMessage {
     /// Purchase an orbital
     #[opcode(77)]
     Purchase,
+
+    /// Withdraw accumulated payment-token proceeds. Requires the sale's
+    /// auth token (minted to the deployer at initialize) in incoming alkanes.
+    #[opcode(78)]
+    WithdrawProceeds,
 
     /// Get the collection alkane ID
     #[opcode(99)]
@@ -245,10 +257,15 @@ impl Sale {
         limit: u128
     ) -> Result<CallResponse> {
         let context = self.context()?;
-        let response = CallResponse::forward(&context.incoming_alkanes);
+        let mut response = CallResponse::forward(&context.incoming_alkanes);
 
         // Prevent multiple initializations
         self.observe_initialization()?;
+
+        // Mint the sale's auth token (1 unit) to the deployer — it gates
+        // WithdrawProceeds (the DIESEL proceeds are community budget; they
+        // must be retrievable, never stuck in the contract).
+        response.alkanes.0.push(self.deploy_auth_token(1)?);
 
         // Create the collection alkane ID
         let collection_id = AlkaneId {
@@ -307,19 +324,23 @@ impl Sale {
             return Err(anyhow!("No payment provided"));
         }
 
-        // Calculate how many orbitals can be purchased and the change
-        let (purchase_count, change) = self.calculate_purchase_count(payment_amount);
-        
+        // Calculate how many orbitals the payment covers
+        let (raw_count, _) = self.calculate_purchase_count(payment_amount);
+
         // Check if at least one orbital can be purchased
-        if purchase_count == 0 {
+        if raw_count == 0 {
             return Err(anyhow!("Insufficient payment"));
         }
 
-        // Check if the purchase would exceed the limit
-        let new_sold = self.sold() + purchase_count;
-        if new_sold > self.limit() {
-            return Err(anyhow!("Purchase would exceed sale limit"));
-        }
+        // Payments are UTXO-bound: protorune auto-allocation delivers the
+        // ENTIRE payment UTXO to this call, not the exact price — so a
+        // buyer's oversized UTXO must never revert the purchase. Clamp the
+        // count to the remaining supply and a per-call cap (each mint is a
+        // sub-call; an uncapped whale UTXO would run the tx out of fuel),
+        // and return everything above count*price as change below.
+        let remaining = self.limit() - self.sold();
+        let purchase_count = raw_count.min(remaining).min(MAX_PER_PURCHASE);
+        let change = payment_amount - purchase_count * self.price();
 
         // Create a vector to store the purchased orbitals
         let mut purchased_orbitals = Vec::new();
@@ -370,6 +391,28 @@ impl Sale {
                 value: change,
             });
         }
+
+        Ok(response)
+    }
+
+    /// Withdraw accumulated proceeds (auth-token gated)
+    fn withdraw_proceeds(&self) -> Result<CallResponse> {
+        let context = self.context()?;
+        // forward() returns the auth token to its owner after the check
+        let mut response = CallResponse::forward(&context.incoming_alkanes);
+
+        self.only_owner()?;
+
+        let payment_id = self.payment_alkane_id();
+        let proceeds = self.balance(&context.myself, &payment_id);
+        if proceeds == 0 {
+            return Err(anyhow!("No proceeds to withdraw"));
+        }
+
+        response.alkanes.0.push(AlkaneTransfer {
+            id: payment_id,
+            value: proceeds,
+        });
 
         Ok(response)
     }
@@ -451,12 +494,8 @@ impl Sale {
     }
 }
 
-impl AlkaneResponder for Sale {
-    fn execute(&self) -> Result<CallResponse> {
-        // This method should not be called directly when using MessageDispatch
-        Err(anyhow!("This method should not be called directly. Use the declare_alkane macro instead."))
-    }
-}
+impl AlkaneResponder for Sale {}
+impl AuthenticatedResponder for Sale {}
 
 // Use the declare_alkane macro
 declare_alkane! {
